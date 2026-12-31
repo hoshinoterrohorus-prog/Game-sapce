@@ -12,6 +12,10 @@ jobs:
   build-android-apk:
     name: Build Android APK (Rust)
     runs-on: ubuntu-22.04
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 26.3.11579264
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,12 +29,12 @@ jobs:
               exit 1
             fi
             echo "Mengekstrak $ZIP_FILE ..."
-            unzip -o "$ZIP_FILE"
+            unzip -qo "$ZIP_FILE"
             if [ ! -f package.json ]; then
               SUBDIR=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)
               if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
                 echo "Memindahkan isi dari $SUBDIR ke root..."
-                cp -rf "$SUBDIR"/. .
+                mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
               fi
             fi
           fi
@@ -39,6 +43,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -63,18 +68,23 @@ jobs:
 
       - name: Install frontend dependencies & build web bundle
         run: |
-          npm install
+          npm ci || npm install
           npm run build
 
       - name: Generate Tauri icons from icon.png
-        run: npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+        run: |
+          if [ -f src-tauri/icons/icon.png ]; then
+            npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+          fi
 
       - name: Initialize & Build Android APK
         env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
         run: |
           npx --yes @tauri-apps/cli@2 android init --ci
-          npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+          npx --yes @tauri-apps/cli@2 android build --target aarch64
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -114,11 +124,11 @@ jobs:
               exit 1
             fi
             echo "Mengekstrak $ZIP_FILE ..."
-            unzip -o "$ZIP_FILE"
+            unzip -qo "$ZIP_FILE"
             if [ ! -f package.json ]; then
               SUBDIR=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)
               if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
-                cp -rf "$SUBDIR"/. .
+                mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
               fi
             fi
           fi
@@ -138,7 +148,7 @@ jobs:
             if (-not (Test-Path "package.json")) {
               $pkg = Get-ChildItem -Recurse -Depth 2 -Filter "package.json" | Select-Object -First 1
               if ($pkg) {
-                Copy-Item -Path "$($pkg.DirectoryName)\*" -Destination "." -Recurse -Force
+                Get-ChildItem -Path $pkg.DirectoryName -Force | Move-Item -Destination "." -Force
               }
             }
           }
@@ -147,6 +157,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -157,10 +168,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      - name: Install frontend dependencies & generate icons
+      - name: Install frontend dependencies & build web bundle
         run: |
-          npm install
-          npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+          npm ci || npm install
+          npm run build
+          if [ -f src-tauri/icons/icon.png ]; then
+            npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+          fi
 
       - name: Build Tauri App
         run: npx --yes @tauri-apps/cli@2 build
