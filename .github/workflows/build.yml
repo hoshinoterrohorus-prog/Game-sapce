@@ -28,12 +28,10 @@ jobs:
               echo "Error: file .zip tidak ditemukan di root repository!"
               exit 1
             fi
-            echo "Mengekstrak $ZIP_FILE ..."
             unzip -qo "$ZIP_FILE"
             if [ ! -f package.json ]; then
               SUBDIR=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)
               if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
-                echo "Memindahkan isi dari $SUBDIR ke root..."
                 mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
               fi
             fi
@@ -82,106 +80,56 @@ jobs:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          ORG_GRADLE_PROJECT_android_suppressUnsupportedCompileSdk: "34"
         run: |
+          rm -rf src-tauri/gen/android
           npx --yes @tauri-apps/cli@2 android init --ci
-          npx --yes @tauri-apps/cli@2 android build --target aarch64
+          if [ -f src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties ]; then
+            sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.11.1-bin.zip|' src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+          fi
+          npx --yes @tauri-apps/cli@2 android build --target aarch64 --debug
+
+      - name: Sign Release APK
+        env:
+          BUILD_TOOLS: ${{ env.ANDROID_HOME }}/build-tools/34.0.0
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          APK_SRC=$(find src-tauri/gen/android/app/build/outputs/apk -name "*release-unsigned.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            APK_SRC=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="$ANDROID_KEY_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          else
+            keytool -genkey -v -keystore release.keystore -alias forge3d -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass forge3d123 -keypass forge3d123 \
+              -dname "CN=Forge3D, OU=App, O=Forge3D, L=ID, S=ID, C=ID"
+            KS_PASS="forge3d123"
+            KEY_PASS="forge3d123"
+            KEY_ALIAS="forge3d"
+          fi
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_SRC" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out Forge3D-Android.apk \
+            aligned.apk
+          "$BUILD_TOOLS/apksigner" verify Forge3D-Android.apk
+          rm -f release.keystore aligned.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Forge3D-Android-APK
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          name: Forge3D-Android-APK-Signed
+          path: Forge3D-Android.apk
           if-no-files-found: error
-
-  build-desktop:
-    name: Build Desktop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            artifact: Forge3D-Windows
-            path: |
-              src-tauri/target/release/bundle/msi/*.msi
-              src-tauri/target/release/bundle/nsis/*.exe
-          - os: ubuntu-22.04
-            artifact: Forge3D-Linux
-            path: |
-              src-tauri/target/release/bundle/appimage/*.AppImage
-              src-tauri/target/release/bundle/deb/*.deb
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Auto-extract zip (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          if [ ! -f package.json ]; then
-            ZIP_FILE=$(ls -1 *.zip 2>/dev/null | head -n 1)
-            if [ -z "$ZIP_FILE" ]; then
-              echo "Error: file .zip tidak ditemukan di root repository!"
-              exit 1
-            fi
-            echo "Mengekstrak $ZIP_FILE ..."
-            unzip -qo "$ZIP_FILE"
-            if [ ! -f package.json ]; then
-              SUBDIR=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)
-              if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
-                mv "$SUBDIR"/* "$SUBDIR"/.[!.]* . 2>/dev/null || true
-              fi
-            fi
-          fi
-
-      - name: Auto-extract zip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "package.json")) {
-            $zip = Get-ChildItem -Filter "*.zip" | Select-Object -First 1
-            if (-not $zip) {
-              Write-Error "File .zip tidak ditemukan di root repository!"
-              exit 1
-            }
-            Write-Host "Mengekstrak $($zip.Name) ..."
-            Expand-Archive -Path $zip.FullName -DestinationPath "." -Force
-            if (-not (Test-Path "package.json")) {
-              $pkg = Get-ChildItem -Recurse -Depth 2 -Filter "package.json" | Select-Object -First 1
-              if ($pkg) {
-                Get-ChildItem -Path $pkg.DirectoryName -Force | Move-Item -Destination "." -Force
-              }
-            }
-          }
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install frontend dependencies & build web bundle
-        run: |
-          npm ci || npm install
-          npm run build
-          if [ -f src-tauri/icons/icon.png ]; then
-            npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
-          fi
-
-      - name: Build Tauri App
-        run: npx --yes @tauri-apps/cli@2 build
-
-      - name: Upload Desktop artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.path }}
-          if-no-files-found: warn
